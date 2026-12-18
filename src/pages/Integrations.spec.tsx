@@ -189,3 +189,94 @@ test('permite criar/editar para perfil admin_customer', async () => {
   expect(screen.queryByText('Acesso de Leitura Ativo.')).not.toBeInTheDocument();
   expect(screen.getAllByText('Excluir').length).toBeGreaterThan(0);
 });
+
+const dlqUrl = 'https://dlq.example.test/order-events';
+
+async function openNewWebhook() {
+  render(<Integrations />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Nova Conexão' }));
+  fireEvent.change(screen.getByLabelText(/nome identificador/i), { target: { value: 'Pedidos Norte' } });
+  fireEvent.change(screen.getByLabelText(/URL de Destino/i), { target: { value: 'https://sink.example.test/orders' } });
+}
+
+test('cria conexão com limites de retry e webhook DLQ fora das credenciais', async () => {
+  vi.mocked(api.post).mockResolvedValue({ data: {} });
+  await openNewWebhook();
+  const summary = screen.getByText('Resiliência & DLQ');
+  expect(summary.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(summary);
+  const retries = screen.getByLabelText('Máximo de novas tentativas');
+  const interval = screen.getByLabelText('Intervalo inicial (segundos)');
+  const url = screen.getByLabelText('URL do webhook da DLQ (opcional)');
+  expect(retries).toHaveValue(0);
+  expect(interval).toHaveValue(30);
+  fireEvent.change(retries, { target: { value: '10' } });
+  fireEvent.change(interval, { target: { value: '3600' } });
+  fireEvent.change(url, { target: { value: dlqUrl } });
+  fireEvent.click(screen.getByRole('button', { name: 'Salvar Conexão' }));
+
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/v1/integrations', {
+    integration: {
+      name: 'Pedidos Norte', system_type: 'webhook', project_id: 'project-999',
+      credentials: { url: 'https://sink.example.test/orders', http_method: 'POST' },
+      max_retries: 10, retry_backoff_seconds: 3600, dlq_webhook_url: dlqUrl,
+    },
+  }));
+});
+
+test('envia os padrões da API ao salvar sem abrir a seção opcional', async () => {
+  vi.mocked(api.post).mockResolvedValue({ data: {} });
+  await openNewWebhook();
+  fireEvent.click(screen.getByRole('button', { name: 'Salvar Conexão' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/v1/integrations', {
+    integration: expect.objectContaining({
+      max_retries: 0, retry_backoff_seconds: 30, dlq_webhook_url: null,
+    }),
+  }));
+});
+
+test('carrega retry e DLQ existentes e permite limpar o webhook ao editar', async () => {
+  vi.mocked(api.patch).mockResolvedValue({ data: {} });
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: url === '/api/v1/connectors' ? FALLBACK_CONNECTOR_CATALOG : [{
+      ...mockIntegrations[1], max_retries: 4, retry_backoff_seconds: 120, dlq_webhook_url: dlqUrl,
+    }],
+  }));
+  render(<Integrations />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Editar' }));
+  fireEvent.click(screen.getByText('Resiliência & DLQ'));
+  const retries = screen.getByLabelText('Máximo de novas tentativas');
+  const interval = screen.getByLabelText('Intervalo inicial (segundos)');
+  const url = screen.getByLabelText('URL do webhook da DLQ (opcional)');
+  expect(retries).toHaveValue(4);
+  expect(interval).toHaveValue(120);
+  expect(url).toHaveValue(dlqUrl);
+  fireEvent.change(retries, { target: { value: '0' } });
+  fireEvent.change(interval, { target: { value: '1' } });
+  fireEvent.change(url, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar Conexão' }));
+
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/v1/integrations/conn_2', {
+    integration: expect.objectContaining({ max_retries: 0, retry_backoff_seconds: 1, dlq_webhook_url: null }),
+  }));
+});
+
+test.each([
+  ['Máximo de novas tentativas', '', 'entre 0 e 10'],
+  ['Máximo de novas tentativas', '-1', 'entre 0 e 10'],
+  ['Máximo de novas tentativas', '11', 'entre 0 e 10'],
+  ['Máximo de novas tentativas', '2.5', 'entre 0 e 10'],
+  ['Intervalo inicial (segundos)', '0', 'entre 1 e 3600'],
+  ['Intervalo inicial (segundos)', '3601', 'entre 1 e 3600'],
+  ['URL do webhook da DLQ (opcional)', 'ftp://dlq.example.test/orders', 'URL HTTP ou HTTPS'],
+])('impede envio de %s inválido (%s)', async (label, value, errorText) => {
+  await openNewWebhook();
+  const input = screen.getByLabelText(label);
+  fireEvent.change(input, { target: { value } });
+  const form = input.closest('form');
+  if (!form) throw new Error('Formulário ausente');
+  fireEvent.submit(form);
+  expect(screen.getByRole('alert')).toHaveTextContent(errorText);
+  expect(input.closest('details')).toHaveAttribute('open');
+  expect(api.post).not.toHaveBeenCalled();
+});

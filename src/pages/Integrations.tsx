@@ -16,6 +16,7 @@ import { getApiBaseUrl } from '@/config/env';
 import { useAuthStore } from '@/store/authStore';
 import {
   ConnectorCatalogItem,
+  type ConnectorSavePayload,
   FALLBACK_CONNECTOR_CATALOG,
   SavedIntegration,
   getConnectorMeta,
@@ -114,11 +115,7 @@ export function Integrations() {
     (item) => String(item.project_id) === String(activeProjectId),
   );
 
-  const handleSave = async (payload: {
-    name: string;
-    system_type: string;
-    credentials: Record<string, string>;
-  }) => {
+  const handleSave = async (payload: ConnectorSavePayload) => {
     if (!activeProjectId) return;
     setSubmitting(true);
     try {

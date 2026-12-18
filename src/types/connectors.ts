@@ -30,7 +30,19 @@ export interface ConnectorCatalogItem {
   credential_fields: ConnectorFieldSchema[];
 }
 
-export interface SavedIntegration {
+export interface RetrySettings {
+  max_retries: number;
+  retry_backoff_seconds: number;
+  dlq_webhook_url: string | null;
+}
+
+export interface ConnectorSavePayload extends RetrySettings {
+  name: string;
+  system_type: string;
+  credentials: Record<string, string>;
+}
+
+export interface SavedIntegration extends Partial<RetrySettings> {
   id: string;
   name: string;
   system_type: string;

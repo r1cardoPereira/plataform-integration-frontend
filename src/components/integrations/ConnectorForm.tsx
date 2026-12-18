@@ -1,10 +1,11 @@
 // src/components/integrations/ConnectorForm.tsx
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Loader2, Save, X, AlertCircle } from 'lucide-react';
 import {
   ConnectorCatalogItem,
   ConnectorFieldOption,
   ConnectorFieldSchema,
+  type ConnectorSavePayload,
   SavedIntegration,
   getConnectorMeta,
 } from '@/types/connectors';
@@ -13,11 +14,7 @@ interface ConnectorFormProps {
   catalog: ConnectorCatalogItem[];
   editingIntegration: SavedIntegration | null;
   submitting: boolean;
-  onSubmit: (payload: {
-    name: string;
-    system_type: string;
-    credentials: Record<string, string>;
-  }) => Promise<void>;
+  onSubmit: (payload: ConnectorSavePayload) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -94,6 +91,14 @@ export function ConnectorForm({
     buildInitialCredentials(activeConnector, editingIntegration),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [maxRetries, setMaxRetries] = useState(String(editingIntegration?.max_retries ?? 0));
+  const [backoff, setBackoff] = useState(String(editingIntegration?.retry_backoff_seconds ?? 30));
+  const [dlqUrl, setDlqUrl] = useState(editingIntegration?.dlq_webhook_url ?? '');
+  const resilienceSection = useRef<HTMLDetailsElement>(null);
+
+  const showRetrySettings = () => {
+    if (resilienceSection.current) resilienceSection.current.open = true;
+  };
 
   const handleSelectConnector = (key: string) => {
     if (editingIntegration) return;
@@ -148,10 +153,31 @@ export function ConnectorForm({
       }
     });
 
+    const retries = Number(maxRetries);
+    const backoffSeconds = Number(backoff);
+    const webhook = dlqUrl.trim();
+
+    let retryError;
+    if (!maxRetries.trim() || !Number.isInteger(retries) || retries < 0 || retries > 10) {
+      retryError = 'Informe um número inteiro de novas tentativas entre 0 e 10.';
+    } else if (!backoff.trim() || !Number.isInteger(backoffSeconds) || backoffSeconds < 1 || backoffSeconds > 3600) {
+      retryError = 'Informe um intervalo inicial inteiro entre 1 e 3600 segundos.';
+    } else if (webhook && (!/^https?:\/\//i.test(webhook) || !URL.canParse(webhook))) {
+      retryError = 'Informe uma URL HTTP ou HTTPS para o webhook da DLQ.';
+    }
+    if (retryError) {
+      showRetrySettings();
+      setValidationError(retryError);
+      return;
+    }
+
     await onSubmit({
       name: name.trim(),
       system_type: activeConnector?.key || selectedKey,
       credentials: cleanedCredentials,
+      max_retries: retries,
+      retry_backoff_seconds: backoffSeconds,
+      dlq_webhook_url: webhook || null,
     });
   };
 
@@ -336,8 +362,58 @@ export function ConnectorForm({
         </div>
       )}
 
+      <details ref={resilienceSection} className="border border-[var(--border-hairline)] bg-[var(--bg-ground)]">
+        <summary className="cursor-pointer px-4 py-3 font-mono text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
+          Resiliência &amp; DLQ
+        </summary>
+        <div className="grid grid-cols-1 gap-4 border-t border-[var(--border-hairline)] p-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="integration-max-retries" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
+              Máximo de novas tentativas
+            </label>
+            <input
+              id="integration-max-retries" type="number" min={0} max={10} step={1} required
+              value={maxRetries} onChange={(e) => setMaxRetries(e.target.value)} onInvalid={showRetrySettings}
+              aria-describedby="integration-max-retries-help"
+              className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]"
+            />
+            <p id="integration-max-retries-help" className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+              De 0 a 10. Use 0 para desativar as novas tentativas automáticas.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="integration-retry-backoff" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
+              Intervalo inicial (segundos)
+            </label>
+            <input
+              id="integration-retry-backoff" type="number" min={1} max={3600} step={1} required
+              value={backoff} onChange={(e) => setBackoff(e.target.value)} onInvalid={showRetrySettings}
+              aria-describedby="integration-retry-backoff-help"
+              className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]"
+            />
+            <p id="integration-retry-backoff-help" className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+              De 1 a 3600 segundos. O intervalo aumenta a cada nova tentativa.
+            </p>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="integration-dlq-url" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
+              URL do webhook da DLQ (opcional)
+            </label>
+            <input
+              id="integration-dlq-url" type="url" value={dlqUrl}
+              onChange={(e) => setDlqUrl(e.target.value)} onInvalid={showRetrySettings}
+              aria-describedby="integration-dlq-url-help"
+              className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]"
+            />
+            <p id="integration-dlq-url-help" className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+              Recebe um aviso quando um evento entra na fila de falhas. Deixe em branco para desativar o aviso.
+            </p>
+          </div>
+        </div>
+      </details>
+
       {validationError && (
-        <div className="border border-[var(--state-danger)] bg-[var(--bg-ground)] p-3 flex items-center gap-2 text-xs text-[var(--state-danger)]">
+        <div role="alert" className="border border-[var(--state-danger)] bg-[var(--bg-ground)] p-3 flex items-center gap-2 text-xs text-[var(--state-danger)]">
           <AlertCircle size={14} className="flex-shrink-0" />
           <span>{validationError}</span>
         </div>
